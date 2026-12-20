@@ -1,0 +1,131 @@
+name: Build GameHub EXE (Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'GameHub.zip'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-exe:
+    name: Build GameHub.exe
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Download repository files
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          check-latest: false
+
+      - name: Check and extract GameHub.zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $zipPath = Join-Path $env:GITHUB_WORKSPACE 'GameHub.zip'
+          if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
+            throw 'GameHub.zip não foi encontrado na raiz do repositório.'
+          }
+
+          $sourceDir = Join-Path $env:RUNNER_TEMP 'GameHub-Source'
+          if (Test-Path -LiteralPath $sourceDir) {
+            Remove-Item -LiteralPath $sourceDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $sourceDir -Force | Out-Null
+
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $sourceDir -Force
+
+          $appPath = Join-Path $sourceDir 'app.py'
+          if (-not (Test-Path -LiteralPath $appPath -PathType Leaf)) {
+            throw 'O ZIP não contém app.py na raiz.'
+          }
+
+          Copy-Item -LiteralPath $appPath -Destination (Join-Path $env:GITHUB_WORKSPACE 'app.py') -Force
+          Write-Host 'ZIP extraído com sucesso.'
+
+      - name: Validate Python source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path -LiteralPath 'app.py' -PathType Leaf)) {
+            throw 'app.py não encontrado.'
+          }
+          python --version
+          python -m py_compile app.py
+          if ($LASTEXITCODE -ne 0) {
+            throw 'A validação Python falhou.'
+          }
+
+      - name: Install PyInstaller
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao atualizar pip.' }
+          python -m pip install --upgrade pyinstaller
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao instalar PyInstaller.' }
+
+      - name: Build standalone Windows EXE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workDir = Join-Path $env:RUNNER_TEMP 'GameHub-PyInstaller-Work'
+          $specDir = Join-Path $env:RUNNER_TEMP 'GameHub-PyInstaller-Spec'
+
+          python -m PyInstaller `
+            --noconfirm `
+            --clean `
+            --onefile `
+            --windowed `
+            --name GameHub `
+            --distpath dist `
+            --workpath $workDir `
+            --specpath $specDir `
+            app.py
+
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Erro ao criar o executável.'
+          }
+
+      - name: Verify EXE and calculate SHA-256
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exePath = Join-Path $env:GITHUB_WORKSPACE 'dist/GameHub.exe'
+
+          if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
+            throw 'GameHub.exe não foi gerado.'
+          }
+
+          $exe = Get-Item -LiteralPath $exePath
+          if ($exe.Length -le 0) {
+            throw 'O executável está vazio.'
+          }
+
+          $hash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          "### GameHub.exe`n- Tamanho: $($exe.Length) bytes`n- SHA-256: $hash" |
+            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+          Write-Host "EXE criado: $($exe.FullName)"
+          Write-Host "SHA-256: $hash"
+
+      - name: Upload GameHub.exe (direct download)
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/GameHub.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
